@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agenda de Treinamentos</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--tx:#1c2026;--mut:#626b77;--ln:#dde1e6;--red:#c4141c;--ok:#1a7f4b;--warn:#8a5a00}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{background:#15171b;color:#fff;border-bottom:4px solid var(--red);padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;flex:1}
+main{max-width:960px;margin:0 auto;padding:16px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+button{font:inherit;border:1px solid var(--ln);background:var(--card);color:var(--tx);border-radius:8px;padding:8px 14px;cursor:pointer}
+button.pri,nav button.on{background:var(--red);border-color:var(--red);color:#fff}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:16px;margin-bottom:12px}
+h2{font-size:17px;margin:0 0 10px}h3{font-size:14px;margin:14px 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.tema{text-align:left;min-height:62px}
+.tema.sel{border:2px solid var(--red);background:#fff1f1}
+label{display:block;font-weight:600;font-size:13px;margin:10px 0 0}
+input,select,textarea{display:block;width:100%;font:inherit;padding:9px;border:1px solid var(--ln);border-radius:8px;margin-top:4px;background:#fff;color:var(--tx);font-weight:400}
+.check{display:flex;gap:8px;font-weight:400;align-items:flex-start}.check input{width:auto;margin:3px 0 0}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:99px;padding:2px 9px;background:#eceff2;color:var(--mut)}
+.pendente,.conf{background:#fff3d6;color:var(--warn)}.aprovada{background:#def3e7;color:var(--ok)}.recusada{background:#fde3e4;color:var(--red)}
+.mut{color:var(--mut);font-size:13px}
+.msg{padding:10px 12px;border-radius:8px;background:#fff3d6;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal div{min-height:54px;border:1px solid var(--ln);border-radius:6px;padding:4px;font-size:12px;overflow:hidden}
+.cal .h{min-height:0;border:0;font-weight:700;text-align:center}
+.cal .oc{background:#fde3e4}.cal .meu{background:#def3e7}.cal .des{background:#fff3d6}
+@media(max-width:520px){main{padding:10px}.cal div{min-height:44px;font-size:10px}}
+</style>
+</head>
+<body>
+<header><h1>Agenda de Treinamentos</h1><span id="quem" class="mut" style="color:#cfd3d9"></span><button id="sair" hidden>Sair</button></header>
+<main><div id="aviso"></div><div id="app">Carregando…</div></main>
+<script>
+// ===== CONFIGURAÇÃO: preencha com os dados do seu projeto Supabase =====
+const SUPABASE_URL = "";
+const SUPABASE_KEY = ""; // chave "publishable"/anon. NUNCA use a service_role aqui.
+// Sem esses dados o sistema abre em modo demonstração.
+
+const CONFLITO = "Conflito de agenda: já há treinamento ou deslocamento nesse período.";
+const DEMO = !SUPABASE_URL || !SUPABASE_KEY;
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const br = d => d ? d.split("-").reverse().join("/") : "";
+const hoje = () => new Date().toLocaleDateString("en-CA",{timeZone:"America/Cuiaba"});
+let api, eu = null, temas = [], sols = [], perfis = {}, ocupadas = {}, aba = "novo", mes = hoje().slice(0,7);
+let form = {tema:null};
+
+const soma = (d,n) => { const x = new Date(d+"T12:00:00Z"); x.setUTCDate(x.getUTCDate()+n); return x.toISOString().slice(0,10) };
+// Mesmo cálculo de datas_ocupadas() no banco: treinamento + 1 dia antes e 1 depois.
+function travadas(lista){
+  const m = {};
+  lista.filter(s => s.status === "aprovada").forEach(s => { const n = s.dias || 1;
+    for(let i = -1; i <= n; i++){ const k = soma(s.data_confirmada,i); if(i >= 0 && i < n) m[k] = "treinamento"; else m[k] ||= "deslocamento" } });
+  return Object.entries(m).map(([data,tipo]) => ({data,tipo}));
+}
+const conflita = (a,b) => a.data_confirmada <= soma(b.data_confirmada,b.dias||1) && b.data_confirmada <= soma(a.data_confirmada,a.dias||1);
+
+const diasMin = id => id?.startsWith("p-") ? 2 : 1;
+const textoDias = n => n === 1 ? "1 dia completo" : n + " dias";
+
+function demoApi(){
+  const T = [["cctv","CCTV"],["acs","Access Control"],["vdp","Video Intercom"],["alarm","Alarm"],["vms","VMS"],["vmsop","VMS Operators"],["thermal","Thermal"],["net","Networking"],["saas","SaaS"],["smb","SMB"],["audio","Audio"],["maint","Maintenance"],["led","LED"],["ifpd","IFPD"]]
+    .map(([id,n]) => ({id,nome:"HCSA-"+n,tipo:"HCSA",ativo:true,pendente:false}))
+    .concat([["p-cctv","HCSP-CCTV"],["p-retail","HCSP-Retail"]].map(([id,nome]) => ({id,nome,tipo:"HCSP",ativo:true,pendente:true})));
+  let db = {temas:T, sols:[], users:[{id:"adm",nome:"Administrador",empresa:"",email:"admin@demo",telefone:"",cidade:"",admin:true}], sessao:null};
+  try { db = JSON.parse(localStorage.getItem("agendaDemo")) || db } catch(e){}
+  const save = () => { try { localStorage.setItem("agendaDemo", JSON.stringify(db)) } catch(e){} };
+  const me = () => db.users.find(u => u.id === db.sessao) || null;
+  return {
+    async sessao(){ return me() },
+    async cadastrar(d){ if(db.users.some(u => u.email === d.email)) throw Error("E-mail já cadastrado.");
+      const {senha, ...p} = d; const u = {...p, id:"u"+Date.now(), admin:false}; db.users.push(u); db.sessao = u.id; save() },
+    async entrar(email){ const u = db.users.find(u => u.email === email); if(!u) throw Error("Cadastro não encontrado."); db.sessao = u.id; save() },
+    async sair(){ db.sessao = null; save() },
+    async carregar(){ const u = me(); return {temas:db.temas, sols:db.sols.filter(s => u.admin || s.cliente_id === u.id),
+      perfis:db.users, ocupadas:travadas(db.sols)} },
+    async criar(s){ const dias = diasMin(s.tema_id), usadas = travadas(db.sols);
+      if([...Array(dias).keys()].some(i => usadas.some(o => o.data === soma(s.data_desejada,i)))) throw Error("Data indisponível: há treinamento ou deslocamento. Escolha outra.");
+      db.sols.push({...s, dias, id:"s"+Date.now(), cliente_id:db.sessao, status:"pendente", data_confirmada:null, resposta:"", criado_em:new Date().toISOString()}); save() },
+    async atualizar(id,c){ const s = db.sols.find(s => s.id === id), novo = {...s, ...c};
+      if(novo.status === "aprovada" && novo.dias < diasMin(s.tema_id)) throw Error("Duração abaixo do mínimo deste treinamento.");
+      if(novo.status === "aprovada" && db.sols.some(o => o.id !== id && o.status === "aprovada" && conflita(novo,o))) throw Error(CONFLITO);
+      Object.assign(s, c); save() },
+    async tema(id,c){ Object.assign(db.temas.find(t => t.id === id), c); save() }
+  };
+}
+
+function supaApi(){
+  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  const ok = r => { if(r.error) throw Error(r.error.code === "23P01" ? CONFLITO : r.error.message); return r.data };
+  return {
+    async sessao(){ const {session} = ok(await sb.auth.getSession()); if(!session) return null;
+      return ok(await sb.from("perfis").select("*").eq("id",session.user.id).single()) },
+    async cadastrar({email,senha,...data}){ const r = ok(await sb.auth.signUp({email,password:senha,options:{data,emailRedirectTo:location.href}}));
+      if(!r.session) return "Cadastro criado. Confirme pelo link enviado ao seu e-mail e depois entre." },
+    async entrar(email,password){ ok(await sb.auth.signInWithPassword({email,password})) },
+    async sair(){ await sb.auth.signOut() },
+    async carregar(){ const [t,s,p,o] = await Promise.all([
+        sb.from("temas").select("*").order("tipo").order("nome"),
+        sb.from("solicitacoes").select("*"), sb.from("perfis").select("*"), sb.rpc("datas_ocupadas")]);
+      return {temas:ok(t), sols:ok(s), perfis:ok(p), ocupadas:ok(o)} },
+    async criar(s){ ok(await sb.from("solicitacoes").insert(s)) },
+    async atualizar(id,c){ const d = ok(await sb.from("solicitacoes").update(c).eq("id",id).select()); if(!d.length) throw Error("Não foi possível atualizar. Recarregue a página.") },
+    async tema(id,c){ ok(await sb.from("temas").update(c).eq("id",id)) }
+  };
+}
+
+const aviso = m => { $("#aviso").innerHTML = m ? `<div class="msg" role="alert">${esc(m)}</div>` : ""; if(m) scrollTo(0,0) };
+const tenta = async f => { try { aviso(""); await f() } catch(e){ aviso(e.message) } };
+const nomeTema = s => s.tema_id ? (temas.find(t => t.id === s.tema_id)?.nome ?? s.tema_id) : "Outro: " + s.tema_outro;
+
+async function atualizarTela(){
+  eu = await api.sessao();
+  $("#sair").hidden = !eu; $("#quem").textContent = eu ? eu.nome + (eu.admin ? " (administrador)" : "") : "";
+  if(!eu) return telaLogin();
+  const d = await api.carregar();
+  temas = d.temas; sols = d.sols.sort((a,b) => b.criado_em.localeCompare(a.criado_em));
+  perfis = Object.fromEntries(d.perfis.map(p => [p.id,p])); ocupadas = Object.fromEntries(d.ocupadas.map(o => [o.data,o.tipo]));
+  if(eu.admin && !["pedidos","agenda","temas"].includes(aba)) aba = "pedidos";
+  if(!eu.admin && !["novo","minhas","agenda"].includes(aba)) aba = "novo";
+  render();
+}
+
+function telaLogin(cad){
+  const campo = (id,r,t="text",extra="required") => `<label>${r}<input name="${id}" type="${t}" ${extra}></label>`;
+  $("#app").innerHTML = `<div class="card" style="max-width:420px;margin:auto">
+   <h2>${cad ? "Criar cadastro" : "Entrar"}</h2><form id="f">
+   ${cad ? campo("nome","Seu nome")+campo("empresa","Empresa")+campo("telefone","WhatsApp com DDD","tel")+campo("cidade","Cidade/UF") : ""}
+   ${campo("email","E-mail","email")}
+   ${campo("senha","Senha","password",DEMO ? "" : 'required minlength="8"')}
+   <div class="row"><button class="pri">${cad ? "Cadastrar" : "Entrar"}</button>
+   <button type="button" id="troca">${cad ? "Já tenho cadastro" : "Criar cadastro"}</button>
+   ${DEMO ? '<button type="button" id="adm">Ver como administrador</button>' : ""}</div></form></div>`;
+  $("#troca").onclick = () => { aviso(""); telaLogin(!cad) };
+  if(DEMO) $("#adm").onclick = () => tenta(async () => { await api.entrar("admin@demo"); await atualizarTela() });
+  $("#f").onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    tenta(async () => { if(cad){ const m = await api.cadastrar(d); if(m){ telaLogin(); return aviso(m) } }
+      else await api.entrar(d.email, d.senha); await atualizarTela() }) };
+}
+
+function render(){
+  const abas = eu.admin ? [["pedidos",`Solicitações (${sols.filter(s => s.status === "pendente").length})`],["agenda","Agenda"],["temas","Temas"]]
+    : [["novo","Solicitar treinamento"],["minhas","Minhas solicitações"],["agenda","Agenda"]];
+  $("#app").innerHTML = `<nav>${abas.map(([k,n]) => `<button data-aba="${k}" class="${aba===k?"on":""}">${n}</button>`).join("")}</nav><div id="c"></div>`;
+  document.querySelectorAll("[data-aba]").forEach(b => b.onclick = () => { aba = b.dataset.aba; aviso(""); render() });
+  ({novo:telaNovo, minhas:telaLista, pedidos:telaLista, agenda:telaAgenda, temas:telaTemas})[aba]();
+}
+
+function telaNovo(){
+  const t = temas.find(t => t.id === form.tema), outro = form.tema === "outro";
+  const botao = x => `<button type="button" class="tema ${form.tema===x.id?"sel":""}" data-t="${esc(x.id)}">${esc(x.nome)}${x.pendente?'<br><span class="tag conf">Pendente de confirmação</span>':""}</button>`;
+  const grupo = tipo => temas.filter(x => x.tipo === tipo && x.ativo).map(botao).join("");
+  $("#c").innerHTML = `<div class="card"><h2>1. Escolha o tema</h2>
+   <h3>HCSA — somente presencial, mínimo de 10 participantes</h3><div class="grid">${grupo("HCSA")}</div>
+   <h3>HCSP</h3><div class="grid">${grupo("HCSP")}</div>
+   <p class="mut">A certificação HCSP exige HCSA prévio.</p>
+   <h3>Outro tema</h3><div class="grid">${botao({id:"outro",nome:"Outros treinamentos"})}</div></div>
+   ${form.tema ? `<form class="card" id="f"><h2>2. Dados da turma — ${esc(t ? t.nome : "Outros treinamentos")}</h2>
+   ${outro ? '<label>Qual treinamento você precisa?<input name="tema_outro" required minlength="3" maxlength="200"></label>' : ""}
+   <p class="mut">Duração mínima: <b>${textoDias(diasMin(t?.id))}</b></p>
+   <label>Número de participantes<input name="quantidade" id="qtd" type="number" max="500" min="${t?.tipo==="HCSA"?10:1}" value="10" required></label>
+   <div id="info" class="mut"></div>
+   <label>Modalidade<select name="modalidade"><option value="presencial">Presencial</option>${t?.tipo==="HCSA"?"":'<option value="online">Online</option>'}</select></label>
+   <label>Data de início desejada<input name="data_desejada" id="data" type="date" min="${hoje()}" required></label>
+   <div id="conflito" class="mut"></div>
+   <label>Cidade / local<input name="local" maxlength="200" value="${esc(eu.cidade)}" required></label>
+   <label>Observações<textarea name="observacao" rows="3" maxlength="1000"></textarea></label>
+   ${t?.tipo==="HCSA" ? '<label class="check"><input type="checkbox" required>Garanto no mínimo 10 participantes nesta turma.</label>' : ""}
+   <p class="mut">A turma só está confirmada depois da aprovação.</p>
+   <button class="pri">Enviar solicitação</button></form>` : ""}`;
+  document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { form.tema = b.dataset.t; aviso(""); render(); $("#f").scrollIntoView({behavior:"smooth"}) });
+  if(!form.tema) return;
+  $("#qtd").oninput = e => $("#info").textContent = t?.tipo !== "HCSA" && +e.target.value < 10 ? "Abaixo do mínimo de 10: escolha online ou presencial. A turma será avaliada." : "";
+  $("#data").onchange = e => { const v = e.target.value, dias = diasMin(t?.id);
+    const k = v ? [...Array(dias).keys()].map(i => soma(v,i)).find(d => ocupadas[d]) : null;
+    const m = k ? `Data indisponível: ${br(k)} está ocupado (${ocupadas[k]}). Escolha outra.` : "";
+    e.target.setCustomValidity(m); $("#conflito").textContent = m };
+  $("#f").onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    delete d.on;
+    const s = {...d, quantidade:+d.quantidade, tema_id: outro ? null : form.tema, tema_outro: outro ? d.tema_outro : null};
+    e.submitter.disabled = true;
+    tenta(async () => { await api.criar(s); form = {tema:null}; aba = "minhas"; await atualizarTela(); aviso("Solicitação enviada. Aguarde a aprovação.") })
+      .finally(() => { if(e.submitter) e.submitter.disabled = false }) };
+}
+
+function telaLista(){
+  const lista = eu.admin ? [...sols].sort((a,b) => (b.status==="pendente") - (a.status==="pendente")) : sols;
+  $("#c").innerHTML = lista.map(s => { const p = perfis[s.cliente_id] || {}, t = temas.find(t => t.id === s.tema_id);
+    let zap = String(p.telefone||"").replace(/\D/g,""); if(zap.length === 10 || zap.length === 11) zap = "55"+zap;
+    const texto = `Olá, ${p.nome}! Sua solicitação de ${nomeTema(s)} está ${s.status}${s.data_confirmada ? " para "+br(s.data_confirmada) : ""}. ${s.resposta}`;
+    return `<div class="card" data-id="${esc(s.id)}"><h2>${esc(nomeTema(s))} <span class="tag ${s.status}">${s.status}</span>
+     ${t?.pendente ? '<span class="tag conf">tema a confirmar</span>' : ""}</h2>
+     ${eu.admin ? `<div><b>${esc(p.empresa)}</b> — ${esc(p.nome)} · ${esc(p.telefone)} · ${esc(p.email)}</div>` : ""}
+     <div>Duração: ${textoDias(s.dias || 1)}</div>
+     <div>${s.quantidade} participantes${s.quantidade<10?" (abaixo do mínimo)":""} · ${esc(s.modalidade)} · ${esc(s.local)}</div>
+     <div>Data desejada: ${br(s.data_desejada)}${s.data_confirmada ? ` · <b>Confirmada: ${br(s.data_confirmada)}${s.dias>1 ? " a "+br(soma(s.data_confirmada,s.dias-1)) : ""}</b>` : ""}</div>
+     ${eu.admin && s.status === "pendente" && ocupadas[s.data_desejada] ? `<div class="msg">A data desejada está travada (${ocupadas[s.data_desejada]}). Combine outra.</div>` : ""}
+     ${s.observacao ? `<div class="mut">${esc(s.observacao)}</div>` : ""}${s.resposta ? `<div><b>Resposta:</b> ${esc(s.resposta)}</div>` : ""}
+     ${eu.admin ? `<label>Data confirmada<input type="date" class="dc" value="${s.data_confirmada || s.data_desejada}"></label>
+       <label>Duração (dias seguidos)<input type="number" class="du" min="${diasMin(s.tema_id)}" max="10" value="${Math.max(s.dias || 1, diasMin(s.tema_id))}"></label>
+       <label>Resposta ao cliente<input class="rp" maxlength="500" value="${esc(s.resposta)}"></label>
+       <div class="row"><button class="pri" data-st="aprovada">Aprovar</button><button data-st="recusada">Recusar</button>
+       ${zap ? `<a href="https://wa.me/${zap}?text=${encodeURIComponent(texto)}" target="_blank" rel="noopener">Avisar no WhatsApp</a>` : ""}</div>`
+     : s.status === "pendente" ? '<div class="row"><button data-st="cancelada">Cancelar solicitação</button></div>' : ""}</div>` }).join("")
+    || '<div class="card">Nenhuma solicitação ainda.</div>';
+  document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { const c = b.closest("[data-id]"), st = b.dataset.st;
+    let m = {status:st};
+    if(eu.admin){ const data = c.querySelector(".dc").value, resposta = c.querySelector(".rp").value.trim(), dias = +c.querySelector(".du").value;
+      const min = +c.querySelector(".du").min;
+      if(st === "aprovada" && !(Number.isInteger(dias) && dias >= min && dias <= 10)) return aviso(`A duração deve ser de ${min} a 10 dias.`);
+      if(st === "aprovada" && !data) return aviso("Informe a data confirmada.");
+      if(st === "recusada" && !resposta) return aviso("Escreva o motivo da recusa na resposta ao cliente.");
+      m = {status:st, resposta, data_confirmada: st === "aprovada" ? data : null, dias: st === "aprovada" ? dias : min} }
+    tenta(async () => { await api.atualizar(c.dataset.id, m); await atualizarTela() }) });
+}
+
+function telaAgenda(){
+  const [a,m] = mes.split("-").map(Number), ini = new Date(a,m-1,1).getDay(), n = new Date(a,m,0).getDate();
+  let h = ["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"].map(d => `<div class="h">${d}</div>`).join("") + '<div style="border:0"></div>'.repeat(ini);
+  for(let d = 1; d <= n; d++){
+    const k = `${mes}-${String(d).padStart(2,"0")}`, tipo = ocupadas[k];
+    const ev = sols.filter(s => s.status === "aprovada" && k >= s.data_confirmada && k < soma(s.data_confirmada,s.dias||1));
+    const txt = ev.length ? ev.map(s => esc(nomeTema(s) + (eu.admin ? " — "+(perfis[s.cliente_id]?.empresa||"") : ""))).join("<br>")
+      : tipo === "deslocamento" ? "Deslocamento" : tipo ? "Ocupado" : "";
+    h += `<div class="${ev.length ? "meu" : tipo === "deslocamento" ? "des" : tipo ? "oc" : ""}"><b>${d}</b><br>${txt}</div>`;
+  }
+  const titulo = new Date(a,m-1,1).toLocaleDateString("pt-BR",{month:"long",year:"numeric"});
+  $("#c").innerHTML = `<div class="card"><div class="row" style="margin:0 0 10px;align-items:center"><button id="ant" aria-label="Mês anterior">‹</button><h2 style="margin:0">${titulo}</h2><button id="prox" aria-label="Próximo mês">›</button></div><div class="cal">${h}</div></div>`;
+  const muda = x => { const d = new Date(a, m-1+x, 1); mes = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`; render() };
+  $("#ant").onclick = () => muda(-1); $("#prox").onclick = () => muda(1);
+}
+
+function telaTemas(){
+  $("#c").innerHTML = `<div class="card"><h2>Temas oferecidos</h2>${temas.map(t => `<div class="row" style="justify-content:space-between;align-items:center;border-top:1px solid var(--ln);padding-top:8px" data-id="${esc(t.id)}">
+    <span>${esc(t.nome)}</span><span class="row" style="margin:0"><label class="check" style="margin:0"><input type="checkbox" data-c="ativo" ${t.ativo?"checked":""}>Disponível</label>
+    <label class="check" style="margin:0"><input type="checkbox" data-c="pendente" ${t.pendente?"checked":""}>Pendente de confirmação</label></span></div>`).join("")}</div>`;
+  document.querySelectorAll("[data-c]").forEach(i => i.onchange = () => tenta(async () => { await api.tema(i.closest("[data-id]").dataset.id, {[i.dataset.c]:i.checked}); await atualizarTela() }));
+}
+
+$("#sair").onclick = () => tenta(async () => { await api.sair(); aba = "novo"; form = {tema:null}; await atualizarTela() });
+function iniciar(){
+  api = DEMO ? demoApi() : supaApi();
+  if(DEMO) document.querySelector("header h1").insertAdjacentHTML("beforeend",' <span class="tag conf">demonstração</span>');
+  tenta(atualizarTela);
+}
+if(DEMO) iniciar();
+else { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"; s.onload = iniciar; s.onerror = () => aviso("Falha ao carregar o sistema. Verifique a internet."); document.head.appendChild(s) }
+</script>
+</body>
+</html>
