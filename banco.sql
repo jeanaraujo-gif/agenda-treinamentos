@@ -159,6 +159,12 @@ $$;
 revoke execute on function public.datas_ocupadas() from public, anon;
 grant execute on function public.datas_ocupadas() to authenticated;
 
+-- Funções internas não ficam expostas a visitantes sem login.
+revoke execute on function public.eh_admin(), public.dias_minimos(text),
+  public.novo_usuario(), public.validar_solicitacao(), public.validar_aprovacao()
+  from public, anon, authenticated;
+grant execute on function public.eh_admin() to authenticated;
+
 insert into public.temas (id, nome, tipo, pendente) values
  ('cctv','HCSA-CCTV','HCSA',false),
  ('acs','HCSA-Access Control','HCSA',false),

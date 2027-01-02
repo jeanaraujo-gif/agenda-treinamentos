@@ -8,10 +8,10 @@ Clientes se cadastram e solicitam treinamentos; o administrador aprova ou recusa
 - O dia anterior e o posterior a cada treinamento aprovado ficam travados para deslocamento.
 - Fora dos HCSA, turmas abaixo de 10 podem ser pedidas (online ou presencial) e são avaliadas.
 
-## Colocar em produção
-1. Crie um projeto no Supabase e execute `banco.sql` no SQL Editor.
-2. Em `index.html`, preencha `SUPABASE_URL` e `SUPABASE_KEY` (chave publishable/anon, nunca a service_role).
-3. No Supabase, em Authentication > URL Configuration, informe o endereço do site.
-4. Cadastre-se pelo site e torne sua conta administradora com o comando no fim de `banco.sql`.
+## Situação
+O banco está no projeto Supabase `agenda-treinamentos` e `index.html` já aponta para ele.
 
-Sem a configuração do Supabase, o site abre em modo demonstração: os dados ficam só no navegador.
+Pendências no painel do Supabase:
+1. Authentication > URL Configuration: informar o endereço do site.
+2. Authentication > SMTP: configurar um servidor de e-mail próprio.
+3. Depois do primeiro cadastro, tornar a conta administradora (comando no fim de `banco.sql`).
